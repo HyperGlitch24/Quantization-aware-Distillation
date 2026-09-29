@@ -674,7 +674,7 @@ while step < Max_steps:
 
 
 
-#save
+#save_model
 final_path = f"{Ckpt_dir}/final"
 student.save_pretrained(final_path)
 print(f"\nTraining complete. Final model saved to {final_path}")
