@@ -40,12 +40,12 @@ class FakeQuantLinear(nn.Linear):
         super().__init__(in_features, out_features, bias)
         self.num_bits = num_bits
         self.clipping_ratio = 0.999
-        # No dtype casting here — handled by weight copy in replace()
+       
 
     def fake_quantize(self, weight: torch.Tensor) -> torch.Tensor:
-        n_levels = 2 ** (self.num_bits - 1) - 1  # 7 for INT4
+        n_levels = 2 ** (self.num_bits - 1) - 1 
         with torch.no_grad():
-            # MinMax — no clipping, paper validated this
+            
             max_val = weight.detach().abs().amax(dim=1, keepdim=True)
             scale = (max_val / n_levels).clamp(min=1e-8)
 
@@ -61,7 +61,7 @@ class FakeQuantLinear(nn.Linear):
         return F.linear(x, w_fake, self.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # No GatheredParameters — ZeRO-3 handles allgather automatically
+        
         w_fake = self.fake_quantize(self.weight)
         return F.linear(x, w_fake, self.bias)
 
@@ -79,7 +79,7 @@ def replace_with_fake_quant_linear(model: nn.Module, num_bits: int = 8):
                 num_bits=num_bits,
             )
 
-            # Weights are ZeRO-3 sharded — must gather to copy
+            
             with deepspeed.zero.GatheredParameters(
                 list(module.parameters()),
                 modifier_rank=0
@@ -103,10 +103,9 @@ def save_checkpoint(step, engine, scheduler, all_indices, ckpt_dir):
     ckpt_path = os.path.join(ckpt_dir, f"step_{step:05d}")
     os.makedirs(ckpt_path, exist_ok=True)
 
-    # DeepSpeed saves model weights + optimizer states across all ranks
+    
     engine.save_checkpoint(ckpt_dir, tag=f"step_{step:05d}")
-    #                      ↑ ckpt_dir not ckpt_path — DeepSpeed creates
-    #                        the tag subfolder itself inside ckpt_dir
+    
 
     if is_main_process:
         torch.save(
@@ -149,28 +148,28 @@ def find_latest_checkpoint(ckpt_dir):
 def load_checkpoint(ckpt_path, engine, scheduler):
     print(f"Resuming from checkpoint: {ckpt_path}")
 
-    # DeepSpeed loads all shards correctly across all ranks
+  
     _, client_state = engine.load_checkpoint(
         ckpt_path,
         tag=os.path.basename(ckpt_path),
         load_optimizer_states=True,
-        load_lr_scheduler_states=False,  # we handle scheduler separately
+        load_lr_scheduler_states=False,  
     )
 
-    # Load scheduler
+    
     sch_state = torch.load(
         os.path.join(ckpt_path, "scheduler.pt"),
         map_location="cpu"
     )
     scheduler.load_state_dict(sch_state)
 
-    # Load training state
+    
     with open(os.path.join(ckpt_path, "training_state.json")) as f:
         state = json.load(f)
     step = state["step"]
     all_indices = state["all_indices"]
 
-    # Load RNG states
+   
     rng = torch.load(os.path.join(ckpt_path, "rng_states.pt"))
     torch.set_rng_state(rng["rng_torch"])
     torch.cuda.set_rng_state(rng[f"rng_cuda_rank_{local_rank}"])
@@ -241,7 +240,7 @@ torch.cuda.set_device(Device)
 print(f"[Rank {local_rank}] Using GPU: {torch.cuda.current_device()} "
       f"({torch.cuda.get_device_name(torch.cuda.current_device())})")
 
-#dschf = HfDeepSpeedConfig(ds_config_zero3)
+
 
 Num_epochs = 1
 #Max_steps = 15269
@@ -279,8 +278,7 @@ latest_ckpt = find_latest_checkpoint(Ckpt_dir)
 if latest_ckpt is not None:
     print(f"Resuming from checkpoint: {latest_ckpt}")
 
-    # Same simple loading as fresh start
-    # Rank 0 saves to temp, all ranks load
+    
     TEMP_CKPT = "/tmp/student_resume_weights"
 
     if local_rank == 0:
@@ -303,7 +301,7 @@ if latest_ckpt is not None:
         trust_remote_code=True,
         device_map="cpu",
     )
-    #student = replace_with_fake_quant_linear(student, num_bits=8)
+  
     student.gradient_checkpointing_enable(
         gradient_checkpointing_kwargs={"use_reentrant": False}
     )
@@ -325,8 +323,7 @@ if latest_ckpt is not None:
         config=ds_config,
     )
 
-    # DeepSpeed loads checkpoint weights + optimizer states
-    # This overwrites the pretrained weights with checkpoint weights
+   
     _, client_state = student_engine.load_checkpoint(
         os.path.dirname(latest_ckpt),
         tag=os.path.basename(latest_ckpt),
@@ -334,7 +331,7 @@ if latest_ckpt is not None:
         load_lr_scheduler_states=False,
     )
 
-    # Load scheduler and RNG separately
+   
     sch_state = torch.load(
         os.path.join(latest_ckpt, "scheduler.pt"),
         map_location="cpu"
@@ -363,8 +360,7 @@ if latest_ckpt is not None:
 else:
     print("No checkpoint found, starting fresh")
 
-    # Step 1: Create sharded EMPTY structure only
-    # from_config — no weight loading at all
+    
     with deepspeed.zero.Init(config_dict_or_path=ds_config):
         hf_config = AutoConfig.from_pretrained(
             Student_path,
@@ -375,11 +371,11 @@ else:
             torch_dtype=torch.bfloat16,
         )
 
-    # Verify: should be ~5GB (sharded empty shells) not 14GB
+
     print(f"Rank {local_rank}: GPU mem after structure creation: "
           f"{torch.cuda.memory_allocated()/1e9:.2f}GB")
 
-    # Step 2: Load weights from safetensors shards on CPU
+    
     shard_files = sorted(glob.glob(f"{Student_path}/*.safetensors"))
     if not shard_files:
         raise FileNotFoundError(f"No safetensors found in {Student_path}")
@@ -396,7 +392,7 @@ else:
         print(f"State dict loaded: {len(full_state_dict)} tensors")
         print(f"Sample keys: {list(full_state_dict.keys())[:3]}")
 
-    # Step 3: Fill sharded parameters with actual weights
+    
     loaded = 0
     missing = []
     for name, param in student.named_parameters():
@@ -424,7 +420,7 @@ else:
     torch.cuda.empty_cache()
     dist.barrier(device_ids=[local_rank])
 
-    # Verify weights are now filled
+    
     with deepspeed.zero.GatheredParameters(
         next(student.parameters()),
         modifier_rank=None
@@ -434,7 +430,7 @@ else:
               f"first param norm={first_p.norm().item():.4f} "
               f"(should be non-zero if weights loaded correctly)")
 
-    # Step 4: Replace linear layers with FakeQuantLinear
+  
     student = replace_with_fake_quant_linear(student, num_bits=4)
 
     if is_main_process:
@@ -670,10 +666,10 @@ while step < Max_steps:
      #checkpoint
     if step % Save_every == 0 and step > 0:
         save_checkpoint(step, student_engine, scheduler, all_indices, Ckpt_dir)
-        dist.barrier(device_ids=[local_rank])  # wait for save to complete
+        dist.barrier(device_ids=[local_rank]) 
         if is_main_process:
             cleanup_old_checkpoints(Ckpt_dir, keep_last_n=2)
-        dist.barrier(device_ids=[local_rank])  # wait for cleanup
+        dist.barrier(device_ids=[local_rank])  
 
 
 
